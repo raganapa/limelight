@@ -199,6 +199,8 @@ void OnEvent(const uint8_t* r, size_t n) {
     Out("  [%7.3f s] message: %s\n", t, Hex(r, std::min<size_t>(n, 7)).c_str());
     return;
   }
+  // A late answer to one of our own requests is not something the remote reported.
+  if (r[2] == 0xFF ? (n >= 5 && IsOurSwId(r[4])) : IsOurSwId(r[3])) return;
   const uint8_t idx = g_reprogIdx.load();
   if (idx && r[2] == idx && (r[3] >> 4) == 0) {
     bool any = false;
@@ -265,16 +267,18 @@ BOOL WINAPI CtrlHandler(DWORD) {
 }
 
 // ------------------------------------------------------------------ connect
-bool Connect() {
-  Out("\nLooking for Logitech HID interfaces...\n");
+bool Connect(bool quiet = false) {
+  if (!quiet) Out("\nLooking for Logitech HID interfaces...\n");
   std::vector<HidInfo> infos = EnumerateHid(0x046D, true);
   if (infos.empty()) {
-    Out("  No Logitech HID devices found. Is the remote paired and awake (press a button)?\n");
+    if (!quiet)
+      Out("  No Logitech HID devices found. Is the remote paired and awake (press a button)?\n");
     return false;
   }
-  for (auto& i : infos)
-    Out("  pid %04X  usage %04X:%04X  in %2u out %2u  %-24s\n", i.pid, i.usagePage, i.usage,
-        i.inLen, i.outLen, Narrow(i.product).c_str());
+  if (!quiet)
+    for (auto& i : infos)
+      Out("  pid %04X  usage %04X:%04X  in %2u out %2u  %-24s\n", i.pid, i.usagePage, i.usage,
+          i.inLen, i.outLen, Narrow(i.product).c_str());
   std::vector<HidInfo> longs;
   for (auto& i : infos)
     if (i.usagePage >= 0xFF00 && i.outLen >= 20) longs.push_back(i);
@@ -299,11 +303,12 @@ bool Connect() {
     }
     auto d = std::make_unique<Device>();
     if (!d->Open(L, S, OnEvent, nullptr)) {
-      Out("  pid %04X: cannot open (in use?)\n", L.pid);
+      if (!quiet) Out("  pid %04X: cannot open (in use?)\n", L.pid);
       continue;
     }
     std::string name;
-    Out("  Asking pid %04X (%s)...\n", L.pid, d->viaReceiver ? "receiver" : "direct/Bluetooth");
+    if (!quiet)
+      Out("  Asking pid %04X (%s)...\n", L.pid, d->viaReceiver ? "receiver" : "direct/Bluetooth");
     if (d->Locate(&name)) {
       Out("  Found '%s' as device index 0x%02X via %s.\n", name.c_str(), d->devIdx,
           d->viaReceiver ? "USB receiver" : "Bluetooth");
@@ -313,7 +318,7 @@ bool Connect() {
     }
     d->Close();
   }
-  Out("  No Spotlight answered. Press a button on the remote to wake it, then try again.\n");
+  if (!quiet) Out("  No Spotlight answered.\n");
   return false;
 }
 
@@ -644,6 +649,7 @@ void HardPressFinder() {
       if (f.mx > f.mn && f.def >= f.mn && f.def <= f.mx) g_force.push_back(f);
     }
   }
+  for (auto& f : g_force) g_dev->Call(g_fi, 6, {f.i, kForceReportingOn, 0});
   g_hapticOrig = g_hi ? g_dev->Call(g_hi, 1, {}) : Reply{};
   Fingerprint();
 
@@ -972,6 +978,14 @@ int RunDiagnostics() {
 
   for (;;) {
     if (!g_dev && !Connect()) {
+      // A sleeping remote only answers after a button press: keep looking meanwhile.
+      Out("Press any button on the remote. Looking for it for 30 seconds...\n");
+      const double end = NowMs() + 30000;
+      while (!g_dev && NowMs() < end) {
+        Sleep(700);
+        Connect(true);
+      }
+      if (g_dev) continue;
       if (!Yes("\nTry again? [y/n] ")) break;
       continue;
     }

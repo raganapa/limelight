@@ -13,7 +13,8 @@ namespace mock {
 
 std::mutex m;
 std::condition_variable cv;
-std::deque<std::vector<uint8_t>> toHost;
+std::deque<std::pair<double, std::vector<uint8_t>>> toHost;  // due time, report
+int latency = 0;  // ms before the remote answers a request
 std::vector<std::vector<uint8_t>> fromHost;  // every request the host wrote
 std::map<uint16_t, uint8_t> reporting;       // cid -> flags as last set
 std::map<uint16_t, uint16_t> remaps;
@@ -34,6 +35,7 @@ bool droppedHardOnce = false;
 const uint16_t kForceDef = 200, kForceMin = 40, kForceMax = 400, kForceUnset = 0xFFFF;
 const uint16_t kForceSecond = 0x0190;
 uint16_t forceCur = kForceUnset;
+bool forceReporting = false;  // switched on with 0x19C0 function 6 (button, 3)
 uint16_t hardAs = 0x01A8;  // the control the remote reports for a hard press
 bool needsDefaultForce = false;  // hard press only fires once the force is at most default
 int deliberateDrops = 0;
@@ -57,10 +59,10 @@ const Ctl kCtls[] = {{0x00D8, 0x0130, 1, 0x02}, {0x01A8, 0x0130, 1, 0x02}, {0x00
                      {0x01B0, 0x0030, 0, 0},    {0x00FB, 0x00A0, 2, 0},    {0x00FC, 0x00A0, 2, 0}};
 const char* kName = "Spotlight 2";
 
-void Push(std::vector<uint8_t> r) {
+void Push(std::vector<uint8_t> r, int delay = 0) {
   {
     std::lock_guard<std::mutex> lk(m);
-    toHost.push_back(std::move(r));
+    toHost.push_back({NowMs() + delay, std::move(r)});
   }
   cv.notify_all();
 }
@@ -74,7 +76,7 @@ void Reply(const uint8_t* req, std::initializer_list<uint8_t> data) {
   size_t i = 4;
   for (uint8_t v : data)
     if (i < 20) r[i++] = v;
-  Push(r);
+  Push(r, latency);
 }
 
 void Error(const uint8_t* req, uint8_t code) {
@@ -85,7 +87,7 @@ void Error(const uint8_t* req, uint8_t code) {
   r[3] = req[2];
   r[4] = req[3];
   r[5] = code;
-  Push(r);
+  Push(r, latency);
 }
 
 void Rx10Error(const uint8_t* q, uint8_t code) {  // HID++ 1.0 error from the receiver
@@ -163,7 +165,7 @@ void Handle(const uint8_t* q) {
         r[3] = q[3];
         const size_t off = p[0];
         for (size_t i = 0; off + i < strlen(kName) && i < 16; ++i) r[4 + i] = uint8_t(kName[off + i]);
-        Push(r);
+        Push(r, latency);
       }
       return;
     case 0x1004:
@@ -190,6 +192,10 @@ void Handle(const uint8_t* q) {
         if (v < kForceMin || v > kForceMax || second != kForceSecond) return Error(q, 2);
         forceCur = v;
         return Reply(q, {});
+      }
+      if (fn == 6) {
+        forceReporting = p[1] == 3;
+        return Reply(q, {p[0], p[1]});
       }
       return Error(q, 7);
     case 0x1B04: {
@@ -253,7 +259,9 @@ void Press(int force) {
     // Like the user's Spotlight 2 over Bluetooth: while the light press is taken over, the
     // remote never reports the hard press.
     const bool lightTakenKillsHard = !receiver && !quirky;
+    // Seen on a real Spotlight 2: only a light press until a host switched reporting on.
     const bool hard = force > 0 && force >= threshold && (reporting[hardAs] & 0x01) &&
+                      (quirky || forceReporting) &&
                       (!needsDefaultForce || forceCur <= kForceDef) &&
                       !(lightTakenKillsHard && (reporting[0x00D8] & 0x01));
     if (hard) cids.push_back(hardAs);  // like the real remote: the hard level alone
@@ -302,6 +310,7 @@ void ForgetSetup() {
   reporting.clear();
   remaps.clear();
   lastFlags.clear();
+  forceReporting = false;
   forceCur = kForceUnset;
 }
 
@@ -326,6 +335,7 @@ void AnnounceReconnect() {
 
 void SetReceiverMode(bool on) { receiver = on; }
 void SetQuirky(bool on) { quirky = on; }
+void SetLatency(int ms) { latency = ms; }
 int DeliberateDrops() { return deliberateDrops; }
 
 }  // namespace mock
@@ -387,12 +397,19 @@ void HidChannel::ReaderLoop() {
     std::vector<uint8_t> r;
     {
       std::unique_lock<std::mutex> lk(mock::m);
-      mock::cv.wait_for(lk, std::chrono::milliseconds(50),
+      mock::cv.wait_for(lk, std::chrono::milliseconds(5),
                         [this] { return closing_ || !mock::toHost.empty(); });
       if (closing_) break;
       if (mock::toHost.empty()) continue;
-      r = mock::toHost.front();
-      mock::toHost.pop_front();
+      auto it = std::find_if(mock::toHost.begin(), mock::toHost.end(),
+                             [](const auto& e) { return e.first <= NowMs(); });
+      if (it == mock::toHost.end()) {
+        lk.unlock();
+        Sleep(2);
+        continue;
+      }
+      r = it->second;
+      mock::toHost.erase(it);
     }
     if (onReport_) onReport_(r.data(), r.size());
   }

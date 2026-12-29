@@ -336,8 +336,8 @@ void App::Balloon(const wchar_t* title, const wchar_t* text) {
 }
 
 std::wstring App::StatusLine() {
-  if (presenter_.Paused()) return L"Running diagnostics…";
-  if (!presenter_.Connected()) return L"Looking for your Spotlight 2…";
+  if (presenter_.Paused()) return L"Paused: diagnostics window is open";
+  if (!presenter_.Connected()) return L"Looking for your Spotlight 2… press a button on it";
   std::wstring t = presenter_.DeviceName();
   t += presenter_.Transport() == 2 ? L" · Bluetooth" : L" · USB receiver";
   const int b = presenter_.Battery();
@@ -604,6 +604,13 @@ void App::OnRawInput(HRAWINPUT h) {
   UINT size = sizeof buf;
   if (GetRawInputData(h, RID_INPUT, buf, &size, sizeof(RAWINPUTHEADER)) == UINT(-1)) return;
   const RAWINPUT* ri = reinterpret_cast<const RAWINPUT*>(buf);
+  // Not connected, but something came from the remote or its receiver: the remote may just
+  // have woken up, so look for it now instead of at the next (much later) retry.
+  if (!presenter_.Connected() && !presenter_.Paused() && NowMs() - lastNudge_ > 2000 &&
+      Classify(ri->header.hDevice) != 0) {
+    lastNudge_ = NowMs();
+    presenter_.Rescan();
+  }
   if (ri->header.dwType == RIM_TYPEMOUSE) {
     const RAWMOUSE& m = ri->data.mouse;
     const bool moved = m.lLastX || m.lLastY;

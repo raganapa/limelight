@@ -168,6 +168,13 @@ What the Spotlight 2 does over HID++ (none of it is documented by Logitech):
   (Behind a receiver that a mouse also uses, pointer motion could be the mouse's, so there the
   light press is taken over as before. `LightPressFromMotion=0` in settings.ini forces that.)
 - Commands sent back to back are silently dropped, so they are spaced out.
+- Behind a Bolt receiver an idle remote takes 550-750 ms to answer, so Limelight waits up to
+  1.5 s there. Each request has its own software ID (8-15), so that a late answer is not taken
+  for the answer to the next request.
+- **The hard press is only reported after a host switched it on**: feature `0x19C0` function 6
+  with button 0 and value 3, as Logi Options+ sends it. Without it the remote clicks a second
+  time but reports a light press. It forgets this when the receiver is unplugged, so Limelight
+  sends it on every connection.
 - Vibration is feature `0x19B0` (`setState` = function 2, `playWaveform` = function 4).
 - How hard the hard press is: feature `0x19C0` (force sensing button: function 1 gives the
   default/max/min, 2 reads and 3 sets the value; Logi Options+ calls it *pressure*). Limelight

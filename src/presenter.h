@@ -74,6 +74,7 @@ class Presenter {
   void QuickCheck();
   uint8_t DivertFlags(uint16_t cid, bool on) const;
   void ReadForceButtons();
+  void EnableForceButtons();
   void ApplyPressure(int level, bool always);
   bool CheckPressure(int level);
   void ReadBattery();

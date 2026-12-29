@@ -179,12 +179,18 @@ void Device::OnReport(const uint8_t* r, size_t n) {
   if (onNotify_) onNotify_(r, n);
 }
 
+static uint8_t NextSwId() {
+  static std::atomic<uint8_t> n{0};
+  return uint8_t(0x08 | (n++ & 0x07));
+}
+
 Reply Device::CallDev(uint8_t dev, uint8_t feat, uint8_t fn, const uint8_t* params, size_t n,
                       int timeoutMs, const uint8_t* expect, size_t expectLen) {
   std::lock_guard<std::mutex> callLock(callMutex_);
   const double since = NowMs() - lastWrite_;
   if (since < 35) Sleep(DWORD(35 - since));
-  uint8_t buf[20] = {kLong, dev, feat, uint8_t((fn << 4) | kSwId)};
+  if (viaReceiver) timeoutMs = std::max(timeoutMs, kReceiverTimeoutMs);
+  uint8_t buf[20] = {kLong, dev, feat, uint8_t((fn << 4) | NextSwId())};
   if (params && n) memcpy(buf + 4, params, std::min<size_t>(n, 16));
   {
     std::lock_guard<std::mutex> lk(m_);
@@ -236,7 +242,7 @@ bool Device::Send(uint8_t featIdx, uint8_t fn, std::initializer_list<uint8_t> pa
   std::lock_guard<std::mutex> callLock(callMutex_);
   const double since = NowMs() - lastWrite_;
   if (since < 35) Sleep(DWORD(35 - since));
-  uint8_t buf[20] = {kLong, devIdx, featIdx, uint8_t((fn << 4) | kSwId)};
+  uint8_t buf[20] = {kLong, devIdx, featIdx, uint8_t((fn << 4) | NextSwId())};
   size_t i = 4;
   for (uint8_t v : params)
     if (i < 20) buf[i++] = v;
@@ -251,6 +257,7 @@ uint8_t Device::FeatureIndex(uint16_t id) {
   if (it != features_.end()) return it->second;
   const uint8_t p[2] = {uint8_t(id >> 8), uint8_t(id & 0xFF)};
   Reply r = CallDev(devIdx, 0x00, 0, p, 2, 450);
+  if (r.timeout && !r.writeFailed) r = CallDev(devIdx, 0x00, 0, p, 2, 450);
   const uint8_t idx = r.ok ? r.d[0] : 0;
   if (r.ok || r.error) features_[id] = idx;  // cache definitive answers only
   return idx;
@@ -344,6 +351,7 @@ std::vector<Control> Device::ReadControls(bool withReporting) {
   const int count = std::min<int>(r.d[0], 64);
   for (int i = 0; i < count; ++i) {
     Reply c = Call(idx, 1, {uint8_t(i)});
+    if (c.timeout && !c.writeFailed) c = Call(idx, 1, {uint8_t(i)});
     if (!c.ok) continue;
     Control k;
     k.cid = uint16_t((c.d[0] << 8) | c.d[1]);

@@ -97,7 +97,7 @@ void Presenter::OnNotify(const uint8_t* r, size_t n) {
     if (rx && r[1] != devIdx_.load()) return;
     const uint8_t feat = r[2], fn = uint8_t(r[3] >> 4);
     if (feat == 0xFF) return;  // an error report for some request
-    if ((r[3] & 0x0F) == kSwId) return;  // a late answer to one of our own requests
+    if (IsOurSwId(r[3])) return;  // a late answer to one of our own requests
     // Button events normally carry software ID 0, but only our own ID is ruled out (as
     // in foco and Projecteur): a remote that tags its events differently would
     // otherwise look completely dead.
@@ -138,7 +138,7 @@ void Presenter::OnNotify(const uint8_t* r, size_t n) {
       return;
     }
     const uint8_t ib = idxBattery_.load();
-    if (ib && feat == ib && fn == 0 && (r[3] & 0x0F) != kSwId) {
+    if (ib && feat == ib && fn == 0) {
       battery_ = r[4];
       charging_ = unifiedBattery_.load() ? (r[6] == 1 || r[6] == 2) : (r[6] == 1 || r[6] == 4);
       Post(PE_BATTERY, r[4] | (charging_ ? 0x100 : 0));
@@ -146,7 +146,7 @@ void Presenter::OnNotify(const uint8_t* r, size_t n) {
     }
     // Anything else (not a late reply of ours) is logged a few times: if a remote reports
     // its buttons some other way, this is where it shows up.
-    if ((r[3] & 0x0F) != kSwId && otherMessages_.fetch_add(1) < 40) {
+    if (otherMessages_.fetch_add(1) < 40) {
       char hex[64] = {};
       for (size_t i = 0; i < std::min<size_t>(n, 12); ++i)
         snprintf(hex + i * 3, sizeof hex - i * 3, "%02X ", r[i]);
@@ -541,6 +541,7 @@ void Presenter::ApplyConfig(bool deviceForgot) {
   // 5) How hard the hard press is. Sent every time the remote (re)connects, in case it
   //    lost it: without a usable value the hard press may never fire, even though the
   //    button itself is set up.
+  if (deviceForgot) EnableForceButtons();
   ApplyPressure(c.pressure, deviceForgot || pressureApplied_ != c.pressure);
   pressureApplied_ = c.pressure;
 
@@ -673,6 +674,18 @@ Reply Presenter::WriteForce(ForceButton& f, uint16_t value, const Reply* fresh) 
     if (r2.ok) r = r2;
   }
   return r;
+}
+
+// Without this the remote still feels the hard press (it clicks a second time) but reports
+// only a light press. It forgets this when it is switched off or loses the receiver.
+void Presenter::EnableForceButtons() {
+  const uint8_t fi = idxForce_.load();
+  if (!dev_ || !fi) return;
+  for (auto& f : force_) {
+    Reply r = dev_->Call(fi, 6, {f.index, kForceReportingOn, 0});
+    Log("presenter: hard press reporting for force button %u -> %s", f.index,
+        r.Describe().c_str());
+  }
 }
 
 void Presenter::ApplyPressure(int level, bool always) {

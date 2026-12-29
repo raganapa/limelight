@@ -25,7 +25,12 @@ namespace hidpp {
 
 constexpr uint8_t kShort = 0x10;
 constexpr uint8_t kLong = 0x11;
-constexpr uint8_t kSwId = 0x0B;
+// Every request carries a software ID that the answer repeats. We go through 8..15, so a
+// late answer to an earlier request is never taken for the answer to the current one.
+inline bool IsOurSwId(uint8_t fnSw) { return (fnSw & 0x08) != 0; }
+// Behind a Logi Bolt receiver an idle Spotlight 2 was measured to take 550-750 ms to
+// answer. (Empty slots and remotes that are not connected are refused at once.)
+constexpr int kReceiverTimeoutMs = 1500;
 
 enum : uint16_t {
   F_ROOT = 0x0000,
@@ -133,6 +138,9 @@ class Device {
 
 bool IsSpotlightPid(uint16_t pid);
 bool IsReceiverPid(uint16_t pid);
+
+// What Logi Options+ sends (0x19C0 function 6: button, 3, 0) so that the hard press is reported.
+constexpr uint8_t kForceReportingOn = 3;
 
 // Force sensing value for a hard press "force" level (like "pressure" in Logi Options+),
 // around the remote's own default: 0 Lightest = the lowest value the remote allows,

@@ -28,5 +28,6 @@ void ForgetSetup();
 void AnnounceReconnect();
 void SetReceiverMode(bool on);
 void SetQuirky(bool on);
+void SetLatency(int ms);  // how long the remote takes to answer a request
 int DeliberateDrops();
 }  // namespace mock
